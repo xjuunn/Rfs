@@ -1,7 +1,7 @@
 use anyhow::Result;
 use std::fs;
 use std::path::Path;
-use walkdir::WalkDir;
+use walkdir::{DirEntry, WalkDir};
 
 use glob::Pattern;
 
@@ -79,51 +79,72 @@ fn visit_dir(path: &Path, prefix: &str, depth: usize, max_depth: Option<usize>) 
     Ok(())
 }
 
-fn parse_conditions(conditions: Vec<String>) -> FindOptions {
-    let mut opts = FindOptions::default();
+fn parse_conditions(conditions: Vec<String>) -> Vec<Box<dyn Filter>> {
+    let mut filters: Vec<Box<dyn Filter>> = Vec::new();
     for cond in conditions {
-        if let Some((key, value)) = cond.split_once('=') {
+        if let Some((key, value)) = cond.split_once("=") {
             match key {
                 "name" => {
                     if let Ok(pattern) = Pattern::new(value) {
-                        opts.name = Some(pattern);
+                        filters.push(Box::new(NameFilter { pattern }));
                     }
                 }
-                "type" => {
-                    opts.file_type = Some(value.to_string());
-                }
+                "type" => filters.push(Box::new(TypeFilter {
+                    file_type: value.to_string(),
+                })),
                 _ => {}
             }
         }
     }
-    opts
+    filters
 }
 
 pub fn find(path: &str, conditions: Vec<String>) -> Result<()> {
-    let opts = parse_conditions(conditions);
+    let filters = parse_conditions(conditions);
     for entry in WalkDir::new(path) {
         let entry = entry?;
-        let entry_path = entry.path();
-        if apply_filters(&opts, &entry) {
-            println!("{}", entry_path.display());
+        let path = entry.path();
+        if apply_filters(&filters, &entry) {
+            println!("{}", path.display());
         }
     }
     Ok(())
 }
 
-fn apply_filters(opts: &FindOptions, entry: &walkdir::DirEntry) -> bool {
-    let file_name = entry.file_name().to_string_lossy();
-    if let Some(pattern) = &opts.name {
-        if !pattern.matches(&file_name) {
+fn apply_filters(filters: &[Box<dyn Filter>], entry: &walkdir::DirEntry) -> bool {
+    for filter in filters {
+        if !filter.matches(entry) {
             return false;
         }
     }
-    if let Some(t) = &opts.file_type {
-        match t.as_str() {
-            "file" if entry.file_type().is_dir() => return false,
-            "dir" if entry.file_type().is_file() => return false,
-            _ => {}
+    true
+}
+
+trait Filter {
+    fn matches(&self, entry: &DirEntry) -> bool;
+}
+
+struct NameFilter {
+    pattern: Pattern,
+}
+
+impl Filter for NameFilter {
+    fn matches(&self, entry: &DirEntry) -> bool {
+        let name = entry.file_name().to_string_lossy();
+        self.pattern.matches(&name)
+    }
+}
+
+struct TypeFilter {
+    file_type: String,
+}
+
+impl Filter for TypeFilter {
+    fn matches(&self, entry: &DirEntry) -> bool {
+        match self.file_type.as_str() {
+            "file" => entry.file_type().is_file(),
+            "dir" => entry.file_type().is_dir(),
+            _ => true,
         }
     }
-    true
 }
